@@ -1,7 +1,7 @@
 {
   "channel": "stable",
-  "version": "0.7.0",
-  "versionCode": 17,
-  "url": "https://github.com/Kaktusmann/Inkita/releases/download/v0.7.0/inkita-universal-v0.7.0.apk",
-  "sha256": "6be969a090a8eac3114ee9bbdda4c32c679018f435417831fddb889ae62cda16"
+  "version": "0.7.1",
+  "versionCode": 18,
+  "url": "https://github.com/Kaktusmann/Inkita/releases/download/v0.7.1/inkita-universal-v0.7.1.apk",
+  "sha256": "880639729c3bc00e4ff11c4df6d29669401258a85ed2350c0702f1dc8d597a35"
 }
