@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented here.
 
+## v0.7.1
+
+### Changed
+- Reader: Replaced the "time left" estimate at the bottom of the reader with the current page's read progress shown as a percentage.
+
 ## v0.7.0
 
 ### Added
