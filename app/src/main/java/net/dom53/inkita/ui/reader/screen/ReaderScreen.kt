@@ -104,9 +104,9 @@ import net.dom53.inkita.ui.reader.viewmodel.BaseReaderViewModel
 import net.dom53.inkita.ui.reader.viewmodel.PdfReaderViewModel
 import net.dom53.inkita.ui.reader.viewmodel.ReaderUiState
 import java.io.File
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun ReaderScreen(
@@ -395,7 +395,7 @@ internal fun BaseReaderScreen(
                     enableChapterNav = uiState.bookInfo != null && !uiState.isLoading,
                     pageIndex = uiState.pageIndex,
                     pageCount = uiState.pageCount,
-                    timeLeft = uiState.timeLeftText(context),
+                    pageProgress = uiState.pageProgressText(),
                     enableSettings = renderer.supportsTextSettings,
                 )
             val bottomBarCallbacks =
@@ -489,7 +489,7 @@ internal fun BaseReaderScreen(
                     enableChapterNav = bottomBarState.enableChapterNav,
                     pageIndex = bottomBarState.pageIndex,
                     pageCount = bottomBarState.pageCount,
-                    timeLeft = bottomBarState.timeLeft,
+                    pageProgress = bottomBarState.pageProgress,
                     onScrollTop = bottomBarCallbacks.onScrollTop,
                     onScrollBottom = bottomBarCallbacks.onScrollBottom,
                     onPrevPage = bottomBarCallbacks.onPrevPage,
@@ -656,10 +656,10 @@ internal fun BaseReaderScreen(
     }
 }
 
-private fun ReaderUiState.timeLeftText(context: Context): String? {
-    val tl = timeLeft ?: return null
-    val rounded = String.format(Locale.getDefault(), "%.1f", tl.avgHours)
-    return "${context.resources.getString(R.string.reader_time_left)}: $rounded h"
+private fun ReaderUiState.pageProgressText(): String? {
+    if (pageCount <= 0) return null
+    val percent = ((pageIndex + 1) * 100f / pageCount).roundToInt().coerceIn(0, 100)
+    return "$percent%"
 }
 
 @Composable
@@ -695,7 +695,7 @@ private fun ReaderBottomBar(
     enableChapterNav: Boolean,
     pageIndex: Int,
     pageCount: Int,
-    timeLeft: String?,
+    pageProgress: String?,
     enableSettings: Boolean,
     onScrollTop: () -> Unit,
     onScrollBottom: () -> Unit,
@@ -713,7 +713,7 @@ private fun ReaderBottomBar(
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(8.dp),
     ) {
-        timeLeft?.let {
+        pageProgress?.let {
             Text(it, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 4.dp))
         }
         LinearProgressIndicator(
@@ -775,7 +775,7 @@ data class ReaderBottomBarState(
     val enableChapterNav: Boolean,
     val pageIndex: Int,
     val pageCount: Int,
-    val timeLeft: String?,
+    val pageProgress: String?,
     val enableSettings: Boolean,
 )
 

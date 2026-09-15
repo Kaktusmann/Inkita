@@ -11,7 +11,6 @@ import net.dom53.inkita.domain.model.Format
 import net.dom53.inkita.domain.model.ReaderBookInfo
 import net.dom53.inkita.domain.model.ReaderChapterNav
 import net.dom53.inkita.domain.model.ReaderProgress
-import net.dom53.inkita.domain.model.ReaderTimeLeft
 import net.dom53.inkita.domain.reader.BaseReader
 import net.dom53.inkita.domain.reader.ReaderLoadResult
 
@@ -23,7 +22,6 @@ data class ReaderUiState(
     val imageUrl: String? = null,
     val pageIndex: Int = 0,
     val pageCount: Int = 0,
-    val timeLeft: ReaderTimeLeft? = null,
     val bookInfo: ReaderBookInfo? = null,
     val bookScrollId: String? = null,
     val isPdf: Boolean = false,
@@ -48,7 +46,7 @@ abstract class BaseReaderViewModel(
 
     fun loadInitial() {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null, timeLeft = null) }
+            _state.update { it.copy(isLoading = true, error = null) }
             val savedProgress = runCatching { reader.getProgress(chapterId) }.getOrNull()
             val info = runCatching { reader.getBookInfo(chapterId) }.getOrNull()
             val totalPages = info?.pages ?: 0
@@ -62,7 +60,6 @@ abstract class BaseReaderViewModel(
                 )
             }
             loadInitialContent()
-            loadTimeLeft()
         }
     }
 
@@ -118,15 +115,6 @@ abstract class BaseReaderViewModel(
             LoggingManager.d("ReaderProgress", "updateProgress chapterId=$chapterId page=$pageIndex bookScrollId=$bookScrollId")
             runCatching { reader.setProgress(progress, totalPages = totalPages) }
             _state.update { it.copy(bookScrollId = bookScrollId) }
-            loadTimeLeft()
-        }
-    }
-
-    private fun loadTimeLeft() {
-        viewModelScope.launch {
-            if (seriesId == null) return@launch
-            val tl = runCatching<ReaderTimeLeft?> { reader.getTimeLeft(seriesId, chapterId) }.getOrNull()
-            _state.update { it.copy(timeLeft = tl) }
         }
     }
 

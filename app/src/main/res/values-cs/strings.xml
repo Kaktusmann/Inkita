@@ -187,7 +187,6 @@
     <string name="reader_title">Čtečka</string>
     <string name="reader_no_previous_chapter">Žádná předchozí kapitola</string>
     <string name="reader_no_next_chapter">Toto je poslední volume</string>
-    <string name="reader_time_left">Zbývající čas</string>
     <string name="reader_prev_chapter">Předchozí kapitola</string>
     <string name="reader_jump_to_start">Přejít na začátek</string>
     <string name="reader_prev_page">Předchozí strana</string>

@@ -251,7 +251,6 @@
     <string name="reader_title">Reader</string>
     <string name="reader_no_previous_chapter">No previous chapter</string>
     <string name="reader_no_next_chapter">This is the last volume</string>
-    <string name="reader_time_left">Time left</string>
     <string name="reader_prev_chapter">Prev chapter</string>
     <string name="reader_jump_to_start">Jump to start</string>
     <string name="reader_prev_page">Prev page</string>
