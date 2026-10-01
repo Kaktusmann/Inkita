@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.Window
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -77,6 +78,7 @@ import net.dom53.inkita.ui.download.DownloadQueueViewModelFactory
 import net.dom53.inkita.ui.history.HistoryScreen
 import net.dom53.inkita.ui.library.LibraryV2Screen
 import net.dom53.inkita.ui.navigation.MainScreen
+import net.dom53.inkita.ui.reader.ReaderVolumeKeyController
 import net.dom53.inkita.ui.reader.model.ReaderReturn
 import net.dom53.inkita.ui.reader.screen.ReaderScreen
 import net.dom53.inkita.ui.seriesdetail.SeriesDetailScreenV2
@@ -127,6 +129,23 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Re-schedule one-off jobs (e.g., progress sync) when app returns to foreground.
         StartupManager.onResume(applicationContext)
+    }
+
+    override fun onKeyDown(
+        keyCode: Int,
+        event: KeyEvent?,
+    ): Boolean {
+        val handler =
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> ReaderVolumeKeyController.onVolumeUp
+                KeyEvent.KEYCODE_VOLUME_DOWN -> ReaderVolumeKeyController.onVolumeDown
+                else -> null
+            }
+        if (handler != null) {
+            handler.invoke()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 

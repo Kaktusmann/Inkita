@@ -82,6 +82,7 @@ fun SettingsReaderScreen(
     var showImagePrefetchDialog by remember { mutableStateOf(false) }
     var tapZonesEnabled by remember { mutableStateOf(prefs.tapZonesEnabled) }
     var swipeEnabled by remember { mutableStateOf(prefs.swipeEnabled) }
+    var volumeButtonsScrollEnabled by remember { mutableStateOf(prefs.volumeButtonsScrollEnabled) }
 
     LaunchedEffect(prefs) {
         fontSize = prefs.fontSize
@@ -94,6 +95,7 @@ fun SettingsReaderScreen(
         imagePrefetchPages = prefs.imagePrefetchPages
         tapZonesEnabled = prefs.tapZonesEnabled
         swipeEnabled = prefs.swipeEnabled
+        volumeButtonsScrollEnabled = prefs.volumeButtonsScrollEnabled
     }
 
     Column(
@@ -124,6 +126,13 @@ fun SettingsReaderScreen(
             onCheckedChange = { checked ->
                 swipeEnabled = checked
                 scope.launch { appPreferences.updateReaderPrefs { copy(swipeEnabled = checked) } }
+            },
+        )
+        VolumeButtonsRow(
+            enabled = volumeButtonsScrollEnabled,
+            onCheckedChange = { checked ->
+                volumeButtonsScrollEnabled = checked
+                scope.launch { appPreferences.updateReaderPrefs { copy(volumeButtonsScrollEnabled = checked) } }
             },
         )
         HorizontalDivider()
@@ -355,6 +364,31 @@ private fun SwipeToTurnPagesRow(
             Text(stringResource(R.string.reader_swipe_to_turn_pages), style = MaterialTheme.typography.bodyLarge)
             Text(
                 text = stringResource(R.string.reader_swipe_to_turn_pages_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = enabled, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun VolumeButtonsRow(
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(stringResource(R.string.reader_volume_buttons_scroll), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = stringResource(R.string.reader_volume_buttons_scroll_subtitle),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

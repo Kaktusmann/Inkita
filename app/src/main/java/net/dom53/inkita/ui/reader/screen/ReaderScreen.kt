@@ -56,6 +56,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,7 @@ import net.dom53.inkita.core.storage.ReaderPrefs
 import net.dom53.inkita.core.storage.ReaderThemeMode
 import net.dom53.inkita.domain.model.Format
 import net.dom53.inkita.domain.repository.ReaderRepository
+import net.dom53.inkita.ui.reader.ReaderVolumeKeyController
 import net.dom53.inkita.ui.reader.model.ReaderFontOption
 import net.dom53.inkita.ui.reader.model.readerFontOptions
 import net.dom53.inkita.ui.reader.model.readerThemeOptions
@@ -321,6 +323,41 @@ internal fun BaseReaderScreen(
                 }
                 readerViewModel.loadPage(next)
             }
+        }
+    }
+
+    // Scrolls the current page's content by half a screen, only turning to the next/previous
+    // page once the content is already scrolled all the way to the bottom/top.
+    val scrollForward: () -> Unit = {
+        val web = webViewRef.value
+        if (!uiState.isPdf && renderer != net.dom53.inkita.ui.reader.renderer.ImageReader && web != null) {
+            if (!web.pageDown(false)) goNextPage()
+        } else {
+            goNextPage()
+        }
+    }
+    val scrollBackward: () -> Unit = {
+        val web = webViewRef.value
+        if (!uiState.isPdf && renderer != net.dom53.inkita.ui.reader.renderer.ImageReader && web != null) {
+            if (!web.pageUp(false)) goPrevPage()
+        } else {
+            goPrevPage()
+        }
+    }
+
+    SideEffect {
+        if (readerPrefs.volumeButtonsScrollEnabled) {
+            ReaderVolumeKeyController.onVolumeDown = scrollForward
+            ReaderVolumeKeyController.onVolumeUp = scrollBackward
+        } else {
+            ReaderVolumeKeyController.onVolumeDown = null
+            ReaderVolumeKeyController.onVolumeUp = null
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            ReaderVolumeKeyController.onVolumeDown = null
+            ReaderVolumeKeyController.onVolumeUp = null
         }
     }
 

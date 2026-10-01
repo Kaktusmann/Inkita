@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented here.
 
+## v0.7.2
+
+### Added
+- Reader: Added a "scroll with volume buttons" toggle (Settings → Reader) — use the volume up/down buttons to scroll the current page, advancing to the next/previous page once already scrolled to the bottom/top.
+
 ## v0.7.1
 
 ### Changed
