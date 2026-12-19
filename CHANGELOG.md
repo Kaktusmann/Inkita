@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented here.
 
+## v0.8.0
+
+Merges upstream dom-53/Inkita up to 0.3.3-beta development.
+
+### Added
+- Reader: Pinch to zoom and pan in comics and Webtoon mode, with double-tap to reset.
+- Reader: Webtoon mode, OpenDyslexic font, and page preloading in the image reader.
+- Reader: PDF reader settings and swipe direction.
+- Settings: Download location picker, private HTTPS CA certificate import, and Simplified Chinese and Korean translations.
+- Cache: Large series details can be cached and opened offline.
+
+### Fixed
+- Series: Fixed a crash when the server is unreachable.
+- Downloads and sync: Many fixes to the download queue, local data separation per server and account, and reading progress retries (see upstream list below).
+
+### Changed
+- Reader: EPUB rendering now uses upstream's restricted web view; downloaded books still read offline.
+- Updates: Update checks now use upstream's shared checker and APK install flow, pointed at this fork's releases.
+
 ## v0.7.2
 
 ### Added
@@ -61,7 +80,7 @@ All notable changes to this project will be documented here.
 - History: Reading history entries display correctly again.
 - Reader: Fixed a scroll jump when turning chapters.
 
-## Merged from upstream (dom-53/Inkita 0.3.3-beta development)
+## Upstream changes included in v0.8.0
 
 ### Fixed
 
