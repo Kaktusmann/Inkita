@@ -1443,7 +1443,7 @@ internal fun ReaderWebView(
                 configureEpubWebView({ currentContent }) { view ->
                     view.evaluateJavascript(currentStyle, null)
                     currentScrollId?.let { id ->
-                        view.evaluateJavascript(epubScrollToElementJs(id), null)
+                        view.postDelayed({ view.evaluateJavascript(epubScrollToElementJs(id), null) }, 150)
                         consumeScrollId()
                     }
                     currentScrollY?.let { y ->
@@ -1495,23 +1495,30 @@ internal fun ReaderWebView(
 }
 
 private fun epubScrollToElementJs(id: String): String {
-    val element =
-        if (id.startsWith("idx:")) {
-            val index = id.removePrefix("idx:").toIntOrNull() ?: -1
-            "document.querySelectorAll('body *')[$index]"
-        } else {
-            val clean =
-                id
-                    .removePrefix("id(\"")
-                    .removeSuffix("\")")
-                    .removePrefix("id('")
-                    .removeSuffix("')")
-            "document.getElementById(${org.json.JSONObject.quote(clean)})"
-        }
+    if (id.startsWith("idx:")) {
+        val index = id.removePrefix("idx:").toIntOrNull() ?: -1
+        return """
+            (function() {
+                var el = document.querySelectorAll('body *')[$index];
+                if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset);
+            })();
+            """.trimIndent()
+    }
+    // Kavita progress ids are XPaths: id("x") or //body/... relative to the first child of body.
     return """
         (function() {
-            var el = $element;
-            if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset);
+            try {
+                var raw = ${org.json.JSONObject.quote(id)};
+                var el = null;
+                if (raw.indexOf('//body') === 0) {
+                    var root = (document.body.children && document.body.children.length > 0) ? document.body.children[0] : document.body;
+                    var rel = raw.substring('//body'.length).replace(/^\//, '');
+                    el = rel === '' ? root : document.evaluate(rel, root, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                } else {
+                    el = document.evaluate(raw, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                }
+                if (el && el.nodeType === 1) window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset);
+            } catch (e) {}
         })();
         """.trimIndent()
 }
