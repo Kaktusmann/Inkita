@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented here.
 
+## v0.8.1
+
+### Fixed
+- Reader: Fixed EPUB resume not scrolling to the exact saved position after the upstream merge.
+- Build: Removed unused Ko-fi translations that failed release lint.
+
 ## v0.8.0
 
 Merges upstream dom-53/Inkita up to 0.3.3-beta development.
