@@ -1,24 +1,23 @@
 package net.dom53.inkita.core.downloadv2.strategies
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
+import net.dom53.inkita.core.downloadv2.DownloadPaths
 import net.dom53.inkita.core.downloadv2.DownloadRequestV2
+import net.dom53.inkita.core.downloadv2.DownloadStorageManager
 import net.dom53.inkita.core.downloadv2.DownloadStrategyV2
 import net.dom53.inkita.core.logging.LoggingManager
 import net.dom53.inkita.core.network.NetworkLoggingInterceptor
 import net.dom53.inkita.core.network.NetworkMonitor
+import net.dom53.inkita.core.network.forKavita
 import net.dom53.inkita.core.storage.AppPreferences
 import net.dom53.inkita.data.local.db.dao.DownloadV2Dao
 import net.dom53.inkita.data.local.db.entity.DownloadJobV2Entity
 import net.dom53.inkita.data.local.db.entity.DownloadedItemV2Entity
+import net.dom53.inkita.domain.model.Format
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okio.buffer
-import okio.sink
-import okio.source
-import java.io.File
 
 class DownloadApiStrategyV2(
     private val appContext: Context,
@@ -32,6 +31,7 @@ class DownloadApiStrategyV2(
             .Builder()
             .addInterceptor(NetworkLoggingInterceptor)
             .build()
+    private val storageManager = DownloadStorageManager(appContext, appPreferences)
 
     override suspend fun enqueue(request: DownloadRequestV2): Long {
         val now = System.currentTimeMillis()
@@ -45,11 +45,11 @@ class DownloadApiStrategyV2(
                 else ->
                     chapterId?.let { downloadDao.getDownloadedFileForChapter(it) }
             }
-        if (existing != null && existing.localPath?.let { File(it).exists() } == true) {
+        if (existing != null && storageManager.exists(existing.localPath)) {
             if (LoggingManager.isDebugEnabled()) {
                 LoggingManager.d("DownloadApiV2", "Skip enqueue; already downloaded ${request.type}=$endpoint")
             }
-            return existing.jobId ?: -1L
+            return existing.jobId
         }
         val job =
             DownloadJobV2Entity(
@@ -67,10 +67,9 @@ class DownloadApiStrategyV2(
                 updatedAt = now,
                 error = null,
             )
-        val jobId = downloadDao.insertJob(job)
         val item =
             DownloadedItemV2Entity(
-                jobId = jobId,
+                jobId = 0,
                 type = DownloadedItemV2Entity.TYPE_FILE,
                 seriesId = seriesId,
                 volumeId = volumeId,
@@ -83,15 +82,15 @@ class DownloadApiStrategyV2(
                 status = DownloadedItemV2Entity.STATUS_PENDING,
                 createdAt = now,
                 updatedAt = now,
+                format = translateFormatFromRequest(request.format),
                 error = null,
             )
-        downloadDao.upsertItems(listOf(item))
-        return jobId
+        return downloadDao.insertJobWithItems(job, listOf(item))
     }
 
     override suspend fun run(jobId: Long) {
         val job = downloadDao.getJob(jobId) ?: return
-        if (job.status == DownloadJobV2Entity.STATUS_COMPLETED) return
+        if (job.status != DownloadJobV2Entity.STATUS_RUNNING) return
         val offlineMode = appPreferences.offlineModeFlow.first()
         val networkStatus = NetworkMonitor.getInstance(appContext, appPreferences).status.value
         if (offlineMode || !networkStatus.isOnlineAllowed) {
@@ -122,11 +121,7 @@ class DownloadApiStrategyV2(
                 DownloadJobV2Entity.TYPE_VOLUME -> "volume_${volumeId ?: job.id}.zip"
                 else -> "chapter_${chapterId ?: job.id}.zip"
             }
-        val baseDir =
-            appContext.getExternalFilesDir("Inkita/downloads/archives")
-                ?: File(appContext.filesDir, "Inkita/downloads/archives").apply { mkdirs() }
-        if (!baseDir.exists()) baseDir.mkdirs()
-        val target = File(baseDir, fileName)
+        val relativePath = DownloadPaths.archiveDownloadRelativePath(seriesId, volumeId, chapterId, fileName)
         val url =
             buildString {
                 val base = if (config.serverUrl.endsWith("/")) config.serverUrl.dropLast(1) else config.serverUrl
@@ -142,7 +137,7 @@ class DownloadApiStrategyV2(
                     .addHeader("x-api-key", config.apiKey)
                     .get()
                     .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.forKavita(config).newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     failJob(job, "HTTP ${response.code}")
                     return
@@ -152,38 +147,15 @@ class DownloadApiStrategyV2(
                         failJob(job, "Empty body")
                         return
                     }
-                withContext(Dispatchers.IO) {
-                    body.byteStream().use { input ->
-                        target.sink().buffer().use { sink -> sink.writeAll(input.source()) }
-                    }
-                }
+                if (downloadDao.getJob(jobId)?.status != DownloadJobV2Entity.STATUS_RUNNING) return
+                val completed = body.byteStream().use { input -> storageManager.saveDownloadFile(downloadDao, job, relativePath, input) }
+                if (!completed) return
             }
-            val bytes = target.length()
-            val item =
-                downloadDao
-                    .getItemsForJob(jobId)
-                    .firstOrNull()
-                    ?.copy(
-                        status = DownloadedItemV2Entity.STATUS_COMPLETED,
-                        localPath = target.absolutePath,
-                        bytes = bytes,
-                        updatedAt = System.currentTimeMillis(),
-                        error = null,
-                    )
-            if (item != null) {
-                downloadDao.upsertItems(listOf(item))
-            }
-            downloadDao.updateJob(
-                job.copy(
-                    status = DownloadJobV2Entity.STATUS_COMPLETED,
-                    completedItems = 1,
-                    updatedAt = System.currentTimeMillis(),
-                    error = null,
-                ),
-            )
             if (LoggingManager.isDebugEnabled()) {
-                LoggingManager.d("DownloadApiV2", "Completed job=$jobId path=${target.absolutePath} bytes=$bytes")
+                LoggingManager.d("DownloadApiV2", "Completed job=$jobId path=$relativePath")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failJob(job, e.message ?: "Download failed")
         }
@@ -208,7 +180,7 @@ class DownloadApiStrategyV2(
         job: DownloadJobV2Entity,
         message: String,
     ) {
-        downloadDao.updateJob(
+        downloadDao.updateRunningJob(
             job.copy(
                 status = DownloadJobV2Entity.STATUS_FAILED,
                 updatedAt = System.currentTimeMillis(),
@@ -231,3 +203,12 @@ class DownloadApiStrategyV2(
         const val FORMAT_DOWNLOAD = "download"
     }
 }
+
+private fun translateFormatFromRequest(incomingFormat: String): Format =
+    when (incomingFormat) {
+        PdfDownloadStrategyV2.FORMAT_PDF -> Format.Pdf
+        EpubDownloadStrategyV2.FORMAT_EPUB -> Format.Epub
+        ChapterImageArchiveDownloadStrategyV2.FORMAT_IMAGE -> Format.Image
+        ChapterImageArchiveDownloadStrategyV2.FORMAT_ARCHIVE -> Format.Archive
+        else -> Format.Unknown
+    }

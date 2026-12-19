@@ -25,6 +25,7 @@ class EpubReader(
         return ReaderLoadResult(
             content = result.html,
             fromOffline = result.fromOffline,
+            offlineAssetPaths = result.offlineAssetPaths,
         )
     }
 
@@ -37,6 +38,10 @@ class EpubReader(
         totalPages: Int?,
     ) {
         readerRepository.setProgress(progress, totalPages)
+    }
+
+    override suspend fun saveProgressLocally(progress: ReaderProgress) {
+        readerRepository.saveProgressLocally(progress)
     }
 
     override suspend fun getTimeLeft(

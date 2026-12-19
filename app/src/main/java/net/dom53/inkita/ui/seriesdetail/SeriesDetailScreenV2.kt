@@ -184,8 +184,8 @@ fun SeriesDetailScreenV2(
     val specialPageTitleCache = remember(seriesId) { mutableStateMapOf<Int, Map<Int, String>>() }
     val volumeDownloadStates = remember { mutableStateMapOf<Int, DownloadState>() }
     val downloadDao =
-        remember(context.applicationContext) {
-            InkitaDatabase.getInstance(context.applicationContext).downloadV2Dao()
+        remember(context.applicationContext, appPreferences.profile) {
+            InkitaDatabase.getInstance(context.applicationContext, appPreferences.profile).downloadV2Dao()
         }
     val downloadedItemsBySeries =
         downloadDao
@@ -233,8 +233,7 @@ fun SeriesDetailScreenV2(
                     appPreferences = appPreferences,
                 )
             DownloadManagerV2(
-                appContext = context.applicationContext,
-                downloadDao = downloadDao,
+                appPreferences = appPreferences,
                 strategies =
                     listOf(
                         epubStrategy,
@@ -245,7 +244,7 @@ fun SeriesDetailScreenV2(
                     ).associateBy { it.key },
             )
         }
-    LaunchedEffect(selectedSpecialChapter?.id, offlineMode, config.serverUrl, config.apiKey) {
+    LaunchedEffect(selectedSpecialChapter?.id, offlineMode, config.serverUrl, config.apiKey, config.caCertificate) {
         val chapter = selectedSpecialChapter ?: return@LaunchedEffect
         if (offlineMode) return@LaunchedEffect
         val format = Format.fromId(uiState.detail?.series?.format)
@@ -256,7 +255,7 @@ fun SeriesDetailScreenV2(
         if (pages <= 0) return@LaunchedEffect
         val api =
             net.dom53.inkita.core.network.KavitaApiFactory
-                .createAuthenticated(config.serverUrl, config.apiKey)
+                .createAuthenticated(config)
         val tocResponse = api.getBookChapters(chapter.id)
         if (!tocResponse.isSuccessful) return@LaunchedEffect
         val tocItems = tocResponse.body().orEmpty().flatMap { flattenToc(it) }
@@ -267,7 +266,7 @@ fun SeriesDetailScreenV2(
         downloadTreeLoading = true
         val root =
             withContext(Dispatchers.IO) {
-                val dir = DownloadPaths.seriesDir(context.applicationContext, seriesId)
+                val dir = DownloadPaths.seriesDir(context.applicationContext, appPreferences.profile, seriesId)
                 if (dir.exists()) buildFileTree(dir) else null
             }
         downloadTreeNodes = root?.let { listOf(it) } ?: emptyList()
@@ -636,13 +635,34 @@ fun SeriesDetailScreenV2(
                                 if (continuePoint != null && detail?.hasProgress == true) {
                                     val page = (continuePoint.pagesRead ?: 0) + 1
                                     val volId = readerProgress?.volumeId ?: continuePoint.volumeId
+                                    val chapterId = readerProgress?.chapterId ?: continuePoint.id
+                                    val chapterNumber =
+                                        chapterPositionText(
+                                            detail = detail?.detail,
+                                            chapterId = chapterId,
+                                            volumeId = volId,
+                                            fallbackChapter = continuePoint,
+                                        )
                                     val volumeNumber =
                                         detail
                                             ?.detail
                                             ?.volumes
                                             ?.firstOrNull { it.id == volId }
                                             ?.let { volumeNumberText(it) }
-                                    if (volumeNumber != null) {
+                                    if (volumeNumber != null && chapterNumber != null) {
+                                        stringResource(
+                                            id = net.dom53.inkita.R.string.series_detail_continue_vol_ch_page,
+                                            volumeNumber,
+                                            chapterNumber,
+                                            page,
+                                        )
+                                    } else if (chapterNumber != null) {
+                                        stringResource(
+                                            id = net.dom53.inkita.R.string.series_detail_continue_ch_page,
+                                            chapterNumber,
+                                            page,
+                                        )
+                                    } else if (volumeNumber != null) {
                                         stringResource(
                                             id = net.dom53.inkita.R.string.series_detail_continue_vol_ch,
                                             volumeNumber,
@@ -742,6 +762,7 @@ fun SeriesDetailScreenV2(
                                     downloadStates = volumeDownloadStates,
                                     onOpenVolume = { volume ->
                                         VolumeDetailCache.put(
+                                            appPreferences.profile,
                                             VolumeDetailPayload(
                                                 seriesId = seriesId,
                                                 libraryId = detail?.series?.libraryId,
@@ -940,10 +961,8 @@ fun SeriesDetailScreenV2(
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         scope.launch {
                                             val api =
-                                                net.dom53.inkita.core.network.KavitaApiFactory.createAuthenticated(
-                                                    config.serverUrl,
-                                                    config.apiKey,
-                                                )
+                                                net.dom53.inkita.core.network.KavitaApiFactory
+                                                    .createAuthenticated(config)
                                             val targetPage = if (pageNum <= 0) 0 else pages
                                             val resp =
                                                 api.setReaderProgress(
@@ -1091,10 +1110,8 @@ fun SeriesDetailScreenV2(
                                             val markRead = pageNum > (target.pagesRead ?: 0)
                                             scope.launch {
                                                 val api =
-                                                    net.dom53.inkita.core.network.KavitaApiFactory.createAuthenticated(
-                                                        config.serverUrl,
-                                                        config.apiKey,
-                                                    )
+                                                    net.dom53.inkita.core.network.KavitaApiFactory
+                                                        .createAuthenticated(config)
                                                 val resp =
                                                     api.setReaderProgress(
                                                         net.dom53.inkita.data.api.dto.ReaderProgressDto(
@@ -1586,10 +1603,8 @@ fun SeriesDetailScreenV2(
                                         }
                                         scope.launch {
                                             val api =
-                                                net.dom53.inkita.core.network.KavitaApiFactory.createAuthenticated(
-                                                    config.serverUrl,
-                                                    config.apiKey,
-                                                )
+                                                net.dom53.inkita.core.network.KavitaApiFactory
+                                                    .createAuthenticated(config)
                                             val resp =
                                                 api.markVolumeRead(
                                                     MarkVolumeReadDto(
@@ -1645,10 +1660,8 @@ fun SeriesDetailScreenV2(
                                         }
                                         scope.launch {
                                             val api =
-                                                net.dom53.inkita.core.network.KavitaApiFactory.createAuthenticated(
-                                                    config.serverUrl,
-                                                    config.apiKey,
-                                                )
+                                                net.dom53.inkita.core.network.KavitaApiFactory
+                                                    .createAuthenticated(config)
                                             val resp =
                                                 api.markVolumeUnread(
                                                     MarkVolumeReadDto(

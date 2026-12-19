@@ -6,9 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,24 +52,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mikepenz.aboutlibraries.ui.compose.android.produceLibraries
 import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import net.dom53.inkita.BuildConfig
 import net.dom53.inkita.R
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import net.dom53.inkita.core.logging.LoggingManager
+import net.dom53.inkita.core.update.UpdateChecker
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
 @Composable
 fun SettingsAboutScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var showLicenses by remember { mutableStateOf(false) }
     val libraries by produceLibraries(R.raw.aboutlibraries)
     val versionName =
@@ -92,166 +102,153 @@ fun SettingsAboutScreen(onBack: () -> Unit) {
     val kavitaTarget = "nightly-0.8.8.15"
     val scope = rememberCoroutineScope()
     var isCheckingUpdate by remember { mutableStateOf(false) }
-    var pendingDownloadId by remember { mutableStateOf<Long?>(null) }
+    var pendingDownloadId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var awaitingInstallPermission by rememberSaveable { mutableStateOf(false) }
     var pendingUpdateVersion by remember { mutableStateOf<String?>(null) }
     var pendingUpdateUrl by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    val installPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (!context.packageManager.canRequestPackageInstalls()) pendingDownloadId = null
+            awaitingInstallPermission = false
+        }
 
     fun showToast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
-    fun parseVersion(value: String): Version? {
-        val regex = Regex("""(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.-]+))?""")
-        val m = regex.matchEntire(value) ?: return null
-        val (maj, min, patch, pre) = m.destructured
-        return Version(maj.toInt(), min.toInt(), patch.toInt(), pre.ifBlank { null })
-    }
+    DisposableEffect(context, lifecycle, pendingDownloadId, awaitingInstallPermission) {
+        val downloadId = pendingDownloadId ?: return@DisposableEffect onDispose { }
+        if (awaitingInstallPermission) return@DisposableEffect onDispose { }
 
-    fun isRemoteNewer(
-        current: Version,
-        remote: Version,
-    ): Boolean {
-        if (remote.major != current.major) return remote.major > current.major
-        if (remote.minor != current.minor) return remote.minor > current.minor
-        if (remote.patch != current.patch) return remote.patch > current.patch
-        val curPre = current.preRelease
-        val remPre = remote.preRelease
-        return when {
-            curPre == null && remPre == null -> false
-            curPre == null && remPre != null -> false // remote is prerelease, current stable -> not newer
-            curPre != null && remPre == null -> true // remote stable, current prerelease -> newer
-            else -> remPre!! > curPre!!
+        fun openDownloadedUpdate() {
+            if (pendingDownloadId != downloadId || awaitingInstallPermission || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+
+            val status =
+                downloadManager.query(DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null
+                }
+            when (status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    if (!context.packageManager.canRequestPackageInstalls()) {
+                        awaitingInstallPermission = true
+                        runCatching {
+                            installPermissionLauncher.launch(
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null)),
+                            )
+                        }.onSuccess {
+                            showToast(context.getString(R.string.settings_about_update_allow_install))
+                        }.onFailure {
+                            pendingDownloadId = null
+                            awaitingInstallPermission = false
+                            LoggingManager.w("AppUpdate", "Could not open installation permission settings", it)
+                            showToast(context.getString(R.string.settings_about_update_install_failed))
+                        }
+                        return
+                    }
+                    pendingDownloadId = null
+                    val apkUri = downloadManager.getUriForDownloadedFile(downloadId)
+                    val opened =
+                        apkUri != null &&
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW)
+                                        .setDataAndType(apkUri, APK_MIME_TYPE)
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                )
+                            }.onFailure { LoggingManager.w("AppUpdate", "Could not open the APK installer", it) }
+                                .isSuccess
+                    if (!opened) showToast(context.getString(R.string.settings_about_update_install_failed))
+                }
+                DownloadManager.STATUS_FAILED, null -> {
+                    pendingDownloadId = null
+                    showToast(context.getString(R.string.settings_about_update_download_failed))
+                }
+            }
         }
-    }
 
-    fun isRemoteCodeNewer(
-        currentCode: Long,
-        remoteCode: Long?,
-    ): Boolean {
-        if (remoteCode == null || remoteCode <= 0) return false
-        return remoteCode > currentCode
-    }
-    DisposableEffect(pendingDownloadId) {
-        if (pendingDownloadId == null) return@DisposableEffect onDispose { }
         val receiver =
             object : BroadcastReceiver() {
                 override fun onReceive(
-                    c: Context?,
-                    intent: Intent?,
+                    context: Context,
+                    intent: Intent,
                 ) {
-                    val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-                    if (id != null && id == pendingDownloadId) {
-                        pendingDownloadId = null
-                        val query = DownloadManager.Query().setFilterById(id)
-                        val cursor = downloadManager.query(query)
-                        cursor.use {
-                            if (it != null && it.moveToFirst()) {
-                                val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                                if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                                    val localUri = it.getString(it.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
-                                    if (localUri != null) {
-                                        val file = java.io.File(Uri.parse(localUri).path ?: return)
-                                        val apkUri =
-                                            androidx.core.content.FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.provider",
-                                                file,
-                                            )
-                                        val installIntent =
-                                            Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                                                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
-                                            }
-                                        runCatching { context.startActivity(installIntent) }
-                                            .onFailure { showToast(context.getString(R.string.settings_about_update_failed)) }
-                                    }
-                                }
-                            }
-                        }
+                    if (intent.action == DownloadManager.ACTION_DOWNLOAD_COMPLETE &&
+                        intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) == downloadId
+                    ) {
+                        openDownloadedUpdate()
                     }
                 }
             }
-        androidx.core.content.ContextCompat.registerReceiver(
-            context,
-            receiver,
-            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        onDispose { context.unregisterReceiver(receiver) }
+        // DownloadManager sends this from another process. Only act on the status of our own download ID.
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED)
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) openDownloadedUpdate()
+            }
+        lifecycle.addObserver(observer)
+        openDownloadedUpdate()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            context.unregisterReceiver(receiver)
+        }
     }
     val onCheckUpdates: () -> Unit = onCheckUpdates@{
         if (isCheckingUpdate) return@onCheckUpdates
         isCheckingUpdate = true
         scope.launch {
             val message =
-                withContext(Dispatchers.IO) {
-                    try {
-                        val url = URL("https://kaktusmann.github.io/Inkita/updates.json")
-                        val conn =
-                            (url.openConnection() as HttpURLConnection).apply {
-                                connectTimeout = 5000
-                                readTimeout = 5000
-                            }
-                        val response = conn.inputStream.bufferedReader().use { it.readText() }
-                        val json = JSONObject(response)
-                        val remoteChannel = json.optString("channel").ifBlank { "stable" }
-                        val acceptChannel =
-                            when {
-                                remoteChannel == BuildConfig.RELEASE_CHANNEL -> true
-                                BuildConfig.RELEASE_CHANNEL == "preview" && remoteChannel == "stable" -> true // preview build can take stable
-                                else -> false
-                            }
-                        if (!acceptChannel) {
-                            return@withContext context.getString(R.string.settings_about_up_to_date)
-                        }
-                        val remoteVersionRaw = json.optString("version")
-                        val remoteCode = json.optLong("versionCode", 0)
-                        val remoteVersion = parseVersion(remoteVersionRaw) ?: return@withContext context.getString(R.string.settings_about_up_to_date)
-                        val currentVersion = parseVersion(BuildConfig.VERSION_NAME) ?: return@withContext context.getString(R.string.settings_about_up_to_date)
-                        return@withContext if (isRemoteCodeNewer(versionCode, remoteCode) || isRemoteNewer(currentVersion, remoteVersion)) {
-                            val apkUrl = json.optString("url")
-                            if (apkUrl.isNullOrBlank()) {
-                                context.getString(R.string.settings_about_update_failed)
-                            } else {
-                                pendingUpdateVersion = remoteVersionRaw
-                                pendingUpdateUrl = apkUrl
-                                showUpdateDialog = true
-                                context.getString(R.string.settings_about_update_available, remoteVersionRaw)
-                            }
-                        } else {
-                            context.getString(R.string.settings_about_up_to_date)
-                        }
-                    } catch (_: Exception) {
-                        context.getString(R.string.settings_about_update_failed)
+                try {
+                    val update = UpdateChecker.findUpdate(versionName, versionCode, BuildConfig.RELEASE_CHANNEL)
+                    if (update == null) {
+                        context.getString(R.string.settings_about_up_to_date)
+                    } else {
+                        pendingUpdateVersion = update.versionName
+                        pendingUpdateUrl = update.url
+                        showUpdateDialog = true
+                        context.getString(R.string.settings_about_update_available, update.versionName)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    context.getString(R.string.settings_about_update_failed)
+                } finally {
+                    isCheckingUpdate = false
                 }
-            isCheckingUpdate = false
             showToast(message)
         }
     }
     val startDownload: () -> Unit = download@{
+        if (pendingDownloadId != null) return@download
         val url = pendingUpdateUrl
         val version = pendingUpdateVersion
         if (url.isNullOrBlank() || version.isNullOrBlank()) {
             showToast(context.getString(R.string.settings_about_update_failed))
             return@download
         }
-        val request =
-            DownloadManager
-                .Request(Uri.parse(url))
-                .setTitle("Inkita $version")
-                .setDescription(context.getString(R.string.settings_about_update_downloading))
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(
-                    context,
-                    Environment.DIRECTORY_DOWNLOADS,
-                    "InkitaUpdates/inkita-$version.apk",
-                )
-        val id = downloadManager.enqueue(request)
-        pendingDownloadId = id
-        showToast(context.getString(R.string.settings_about_update_downloading))
+        runCatching {
+            val request =
+                DownloadManager
+                    .Request(Uri.parse(url))
+                    .setTitle("Inkita $version")
+                    .setMimeType(APK_MIME_TYPE)
+                    .setDescription(context.getString(R.string.settings_about_update_downloading))
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            val path = "InkitaUpdates/inkita-$version.apk"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, path)
+            } else {
+                request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, path)
+            }
+            downloadManager.enqueue(request)
+        }.onSuccess { id ->
+            pendingDownloadId = id
+            showToast(context.getString(R.string.settings_about_update_downloading))
+        }.onFailure {
+            LoggingManager.w("AppUpdate", "Could not start the APK download", it)
+            showToast(context.getString(R.string.settings_about_update_download_failed))
+        }
     }
     val openUrl: (String) -> Unit = { url ->
         runCatching {
@@ -411,10 +408,3 @@ fun SettingsAboutScreen(onBack: () -> Unit) {
         )
     }
 }
-
-private data class Version(
-    val major: Int,
-    val minor: Int,
-    val patch: Int,
-    val preRelease: String? = null,
-)

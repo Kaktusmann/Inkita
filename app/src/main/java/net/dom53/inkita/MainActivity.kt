@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.os.LocaleListCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -64,16 +66,20 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.dom53.inkita.core.cache.CacheManager
+import net.dom53.inkita.core.network.NetworkMonitor
+import net.dom53.inkita.core.network.forKavita
 import net.dom53.inkita.core.startup.StartupManager
 import net.dom53.inkita.core.storage.AppConfig
 import net.dom53.inkita.core.storage.AppPreferences
 import net.dom53.inkita.core.storage.AppTheme
+import net.dom53.inkita.data.repository.ComicPageFallback
 import net.dom53.inkita.domain.repository.AuthRepository
 import net.dom53.inkita.domain.repository.CollectionsRepository
 import net.dom53.inkita.domain.repository.LibraryRepository
 import net.dom53.inkita.domain.repository.SeriesRepository
 import net.dom53.inkita.ui.browse.BrowseScreen
 import net.dom53.inkita.ui.download.DownloadQueueScreen
+import net.dom53.inkita.ui.download.DownloadQueueViewModel
 import net.dom53.inkita.ui.download.DownloadQueueViewModelFactory
 import net.dom53.inkita.ui.history.HistoryScreen
 import net.dom53.inkita.ui.library.LibraryV2Screen
@@ -92,8 +98,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val components = StartupManager.init(applicationContext)
-        val appPreferences = components.preferences
+        val appPreferences = StartupManager.init(applicationContext)
         // Apply saved locale before composing UI so strings use correct language on first draw.
         val storedLanguage = runBlocking { appPreferences.appLanguageFlow.first() }
         val appLocales = AppCompatDelegate.getApplicationLocales()
@@ -110,18 +115,23 @@ class MainActivity : AppCompatActivity() {
         applyLocale(initialLanguage)
 
         setContent {
-            InkitaApp(
-                initialLanguage = initialLanguage,
-                appPreferences = components.preferences,
-                libraryRepository = components.libraryRepository,
-                authRepository = components.authRepository,
-                seriesRepository = components.seriesRepository,
-                collectionsRepository = components.collectionsRepository,
-                readingListRepository = components.readingListRepository,
-                personRepository = components.personRepository,
-                readerRepository = components.readerRepository,
-                cacheManager = components.cacheManager,
-            )
+            val session by appPreferences.activeSessionFlow.collectAsState(initial = null)
+            val current = session ?: return@setContent
+            key(current) {
+                val components = remember { StartupManager.components(AppPreferences(applicationContext, current)) }
+                InkitaApp(
+                    initialLanguage = initialLanguage,
+                    appPreferences = components.preferences,
+                    libraryRepository = components.libraryRepository,
+                    authRepository = components.authRepository,
+                    seriesRepository = components.seriesRepository,
+                    collectionsRepository = components.collectionsRepository,
+                    readingListRepository = components.readingListRepository,
+                    personRepository = components.personRepository,
+                    readerRepository = components.readerRepository,
+                    cacheManager = components.cacheManager,
+                )
+            }
         }
     }
 
@@ -187,6 +197,9 @@ private fun InfoSection(
     title: String,
     items: List<String>,
 ) {
+    if (items.isEmpty()) return
+
+    Spacer(modifier = Modifier.size(10.dp))
     Text(
         text = title,
         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -375,7 +388,7 @@ fun InkitaApp(
         }
 
         val imageLoader =
-            remember(maxThumbnailsParallel) {
+            remember(maxThumbnailsParallel, config) {
                 val dispatcher =
                     Dispatcher().apply {
                         maxRequestsPerHost = maxThumbnailsParallel
@@ -388,8 +401,16 @@ fun InkitaApp(
                         .build()
                 ImageLoader
                     .Builder(context)
-                    .okHttpClient(okHttpClient)
-                    .build()
+                    .callFactory(okHttpClient.forKavita(config))
+                    .components {
+                        add(
+                            ComicPageFallback(context, config) {
+                                NetworkMonitor
+                                    .getInstance(context, appPreferences)
+                                    .status.value.isOnlineAllowed
+                            },
+                        )
+                    }.build()
             }
 
         CompositionLocalProvider(LocalImageLoader provides imageLoader) {
@@ -518,9 +539,14 @@ fun InkitaApp(
                         )
                     }
                     composable(MainScreen.Downloads.route) {
-                        val ctx = LocalContext.current
-                        val vm = remember { DownloadQueueViewModelFactory.create(ctx, cacheManager) }
-                        DownloadQueueScreen(viewModel = vm)
+                        val vm: DownloadQueueViewModel =
+                            viewModel(factory = DownloadQueueViewModelFactory.create(appPreferences, cacheManager))
+                        DownloadQueueScreen(
+                            viewModel = vm,
+                            onOpenReader = { chapterId, page, sid, vid, fmt ->
+                                navController.navigate("reader/$chapterId?page=$page&sid=$sid&vid=$vid&fmt=${fmt ?: -1}")
+                            },
+                        )
                     }
                     composable(MainScreen.Settings.route) {
                         SettingsScreen(

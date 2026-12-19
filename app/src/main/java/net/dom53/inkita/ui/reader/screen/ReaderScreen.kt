@@ -1,4 +1,4 @@
-﻿package net.dom53.inkita.ui.reader.screen
+package net.dom53.inkita.ui.reader.screen
 
 import android.app.Activity
 import android.content.Context
@@ -10,9 +10,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.GestureDetector
 import android.view.MotionEvent
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -20,6 +18,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -62,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,19 +90,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.dom53.inkita.R
 import net.dom53.inkita.core.network.NetworkUtils
+import net.dom53.inkita.core.storage.AppConfig
 import net.dom53.inkita.core.storage.AppPreferences
+import net.dom53.inkita.core.storage.ImageReaderMode
 import net.dom53.inkita.core.storage.ReaderPrefs
 import net.dom53.inkita.core.storage.ReaderThemeMode
 import net.dom53.inkita.domain.model.Format
 import net.dom53.inkita.domain.repository.ReaderRepository
 import net.dom53.inkita.ui.reader.ReaderVolumeKeyController
 import net.dom53.inkita.ui.reader.model.ReaderFontOption
+import net.dom53.inkita.ui.reader.model.fontFaceCss
 import net.dom53.inkita.ui.reader.model.readerFontOptions
 import net.dom53.inkita.ui.reader.model.readerThemeOptions
 import net.dom53.inkita.ui.reader.renderer.BaseReader
+import net.dom53.inkita.ui.reader.renderer.PdfReader
 import net.dom53.inkita.ui.reader.renderer.ReaderRenderCallbacks
 import net.dom53.inkita.ui.reader.renderer.ReaderRenderParams
 import net.dom53.inkita.ui.reader.viewmodel.BaseReaderViewModel
+import net.dom53.inkita.ui.reader.viewmodel.ImageReaderViewModel
 import net.dom53.inkita.ui.reader.viewmodel.PdfReaderViewModel
 import net.dom53.inkita.ui.reader.viewmodel.ReaderUiState
 import java.io.File
@@ -188,6 +193,24 @@ internal fun BaseReaderScreen(
     val uiState by readerViewModel.state.collectAsState()
     val context = LocalContext.current
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val scope = rememberCoroutineScope()
+    var isLeavingReader by remember { mutableStateOf(false) }
+
+    val leaveReader: () -> Unit = {
+        if (!isLeavingReader) {
+            isLeavingReader = true
+            scope.launch {
+                runCatching { readerViewModel.saveCurrentProgress() }
+                val latestState = readerViewModel.state.value
+                onBack(
+                    latestState.activeChapterId ?: chapterId,
+                    latestState.pageIndex,
+                    latestState.bookInfo?.seriesId ?: seriesId,
+                    latestState.bookInfo?.volumeId ?: volumeId,
+                )
+            }
+        }
+    }
 
     LaunchedEffect(uiState.error) {
         uiState.error?.let {
@@ -197,12 +220,11 @@ internal fun BaseReaderScreen(
     }
 
     BackHandler {
-        val sid = uiState.bookInfo?.seriesId ?: seriesId
-        val vid = uiState.bookInfo?.volumeId ?: volumeId
-        onBack(chapterId, uiState.pageIndex, sid, vid)
+        leaveReader()
     }
     var pendingScrollY by remember { mutableStateOf<Int?>(null) }
     val readerPrefs by appPreferences.readerPrefsFlow.collectAsState(initial = ReaderPrefs())
+    val config by appPreferences.configFlow.collectAsState(initial = null)
     val fontOptions = remember { readerFontOptions }
 
     var fontSize by remember { mutableStateOf(18f) }
@@ -213,12 +235,14 @@ internal fun BaseReaderScreen(
     var themeMode by remember { mutableStateOf(ReaderThemeMode.Light) }
     var showNextChapterDialog by remember { mutableStateOf(false) }
     var pendingNextChapter by remember { mutableStateOf<net.dom53.inkita.domain.model.ReaderChapterNav?>(null) }
-    val scope = rememberCoroutineScope()
     val activity = LocalView.current.context as? Activity
     var showOverlay by remember { mutableStateOf(true) }
     var showSettingsPanel by remember { mutableStateOf(false) }
     var selectedSettingsTab by remember { mutableStateOf(ReaderSettingsTab.Font) }
     val selectedFont = fontOptions.firstOrNull { it.id == fontFamilyId } ?: readerFontOptions.first()
+    val isImageReader = renderer == net.dom53.inkita.ui.reader.renderer.ImageReader
+    val isPdfReader = renderer == PdfReader
+    val supportsReaderSettings = renderer.supportsTextSettings || isImageReader || isPdfReader
 
     LaunchedEffect(readerPrefs) {
         fontSize = readerPrefs.fontSize
@@ -374,6 +398,7 @@ internal fun BaseReaderScreen(
                     uiState = uiState,
                     serverUrl = serverUrl,
                     apiKey = apiKey,
+                    config = config,
                     fontSize = fontSize,
                     lineHeight = lineHeight,
                     padding = padding,
@@ -385,6 +410,8 @@ internal fun BaseReaderScreen(
                     imageReaderMode = readerPrefs.imageReaderMode,
                     tapZonesEnabled = readerPrefs.tapZonesEnabled,
                     swipeEnabled = readerPrefs.swipeEnabled,
+                    imagePrefetchPages = readerPrefs.imagePrefetchPages,
+                    pdfRightToLeft = readerPrefs.pdfRightToLeft,
                 ),
             callbacks =
                 ReaderRenderCallbacks(
@@ -397,6 +424,19 @@ internal fun BaseReaderScreen(
                     },
                     onSwipeNext = { goNextPage() },
                     onSwipePrev = { goPrevPage() },
+                    onImagePageVisible = { visibleChapterId, pageIndex, prefetchPages ->
+                        (readerViewModel as? ImageReaderViewModel)?.onWebtoonPageVisible(
+                            chapterId = visibleChapterId,
+                            pageIndex = pageIndex,
+                            prefetchPages = prefetchPages,
+                        )
+                    },
+                    onWebtoonChapterBoundaryVisible = { currentChapterId, prefetchPages ->
+                        (readerViewModel as? ImageReaderViewModel)?.onWebtoonChapterBoundaryVisible(
+                            chapterId = currentChapterId,
+                            prefetchPages = prefetchPages,
+                        )
+                    },
                     onConsumePendingScroll = { pendingScrollY = null },
                     onConsumeScrollId = {},
                     onWebViewReady = { webViewRef.value = it },
@@ -411,14 +451,12 @@ internal fun BaseReaderScreen(
             val barTitle = uiState.bookInfo?.title ?: stringResource(R.string.reader_title)
             val barPageText = pageText(uiState.pageIndex, uiState.pageCount, uiState.bookInfo?.pageTitle, context)
             if (topBarContent != null) {
-                topBarContent(barTitle, barPageText) {
-                    onBack(chapterId, uiState.pageIndex, seriesId, volumeId)
-                }
+                topBarContent(barTitle, barPageText, leaveReader)
             } else {
                 ReaderTopBar(
                     title = barTitle,
                     pageText = barPageText,
-                    onBack = { onBack(chapterId, uiState.pageIndex, seriesId, volumeId) },
+                    onBack = leaveReader,
                     modifier =
                         Modifier
                             .align(Alignment.TopStart)
@@ -433,7 +471,7 @@ internal fun BaseReaderScreen(
                     pageIndex = uiState.pageIndex,
                     pageCount = uiState.pageCount,
                     pageProgress = uiState.pageProgressText(),
-                    enableSettings = renderer.supportsTextSettings,
+                    enableSettings = supportsReaderSettings,
                 )
             val bottomBarCallbacks =
                 ReaderBottomBarCallbacks(
@@ -474,7 +512,7 @@ internal fun BaseReaderScreen(
                     },
                     onPrevPage = { goPrevPage() },
                     onNextPage = { goNextPage() },
-                    onOpenSettings = { if (renderer.supportsTextSettings) showSettingsPanel = !showSettingsPanel },
+                    onOpenSettings = { if (supportsReaderSettings) showSettingsPanel = !showSettingsPanel },
                     onPrevChapter = {
                         scope.launch {
                             val nav = readerViewModel.getPreviousChapter()
@@ -556,7 +594,7 @@ internal fun BaseReaderScreen(
             }
 
             AnimatedVisibility(
-                visible = renderer.supportsTextSettings && showSettingsPanel,
+                visible = supportsReaderSettings && showSettingsPanel,
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -572,6 +610,7 @@ internal fun BaseReaderScreen(
                         textAlign = textAlign,
                         fontOptions = fontOptions,
                         fontFamilyId = selectedFont.id,
+                        imageReaderMode = readerPrefs.imageReaderMode,
                     )
                 val settingsCallbacks =
                     ReaderSettingsCallbacks(
@@ -615,9 +654,28 @@ internal fun BaseReaderScreen(
                                 }
                             }
                         },
+                        onImageReaderModeChange = { mode ->
+                            scope.launch { appPreferences.updateReaderPrefs { copy(imageReaderMode = mode) } }
+                        },
                     )
                 if (settingsContent != null) {
                     settingsContent(settingsState, settingsCallbacks)
+                } else if (isImageReader) {
+                    ReaderSettingsPanel {
+                        ImageReadingModeSettings(
+                            mode = settingsState.imageReaderMode,
+                            onModeChange = settingsCallbacks.onImageReaderModeChange,
+                        )
+                    }
+                } else if (isPdfReader) {
+                    ReaderSettingsPanel {
+                        PdfReadingDirectionSettings(
+                            rightToLeft = readerPrefs.pdfRightToLeft,
+                            onChange = { rightToLeft ->
+                                scope.launch { appPreferences.updateReaderPrefs { copy(pdfRightToLeft = rightToLeft) } }
+                            },
+                        )
+                    }
                 } else {
                     SettingsPanel(
                         selectedTab = settingsState.selectedTab,
@@ -835,6 +893,7 @@ data class ReaderSettingsState(
     val textAlign: TextAlign,
     val fontOptions: List<ReaderFontOption>,
     val fontFamilyId: String,
+    val imageReaderMode: ImageReaderMode,
 )
 
 data class ReaderSettingsCallbacks(
@@ -845,6 +904,7 @@ data class ReaderSettingsCallbacks(
     val onThemeChange: (ReaderThemeMode) -> Unit,
     val onTextAlignChange: (TextAlign) -> Unit,
     val onFontFamilyChange: (ReaderFontOption) -> Unit,
+    val onImageReaderModeChange: (ImageReaderMode) -> Unit,
 )
 
 @Composable
@@ -1068,6 +1128,85 @@ private fun ThemeSettings(
     }
 }
 
+@Composable
+private fun ReaderSettingsPanel(content: @Composable () -> Unit) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                ).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            stringResource(R.string.reader_reader_settings),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+        content()
+    }
+}
+
+@Composable
+private fun PdfReadingDirectionSettings(
+    rightToLeft: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Text(stringResource(R.string.reader_pdf_reading_direction), style = MaterialTheme.typography.titleSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !rightToLeft,
+            onClick = { onChange(false) },
+            label = { Text(stringResource(R.string.reader_image_mode_ltr)) },
+        )
+        FilterChip(
+            selected = rightToLeft,
+            onClick = { onChange(true) },
+            label = { Text(stringResource(R.string.reader_image_mode_rtl)) },
+        )
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun ImageReadingModeSettings(
+    mode: ImageReaderMode,
+    onModeChange: (ImageReaderMode) -> Unit,
+) {
+    val options =
+        listOf(
+            ImageReaderMode.LeftToRight to R.string.reader_image_mode_ltr,
+            ImageReaderMode.RightToLeft to R.string.reader_image_mode_rtl,
+            ImageReaderMode.Vertical to R.string.reader_image_mode_vertical,
+            ImageReaderMode.Webtoon to R.string.reader_image_mode_webtoon,
+        )
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.reader_image_default_mode), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.reader_image_default_mode_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (option, labelRes) ->
+                FilterChip(
+                    selected = mode == option,
+                    onClick = { onModeChange(option) },
+                    label = { Text(stringResource(labelRes)) },
+                    colors =
+                        FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                        ),
+                )
+            }
+        }
+    }
+}
+
 private fun themeColorsFor(mode: ReaderThemeMode): Pair<String, String> =
     when (mode) {
         ReaderThemeMode.Light -> "#FFFFFF" to "#111111"
@@ -1124,8 +1263,9 @@ internal fun ReaderWebView(
     fontOption: ReaderFontOption,
     textAlignCss: String,
     themeMode: ReaderThemeMode,
-    serverUrl: String?,
-    apiKey: String?,
+    config: AppConfig?,
+    fromOffline: Boolean,
+    offlineAssetPaths: Set<String>,
     onToggleOverlay: () -> Unit,
     pendingScrollY: Int?,
     onConsumePendingScroll: () -> Unit = {},
@@ -1139,29 +1279,19 @@ internal fun ReaderWebView(
     swipeEnabled: Boolean = true,
 ) {
     if (html.isBlank()) return
-    var lastLoadedHash by remember { mutableStateOf<String?>(null) }
-    val contentHash = remember(html) { html.hashCode().toString() }
-    val enriched =
-        if (apiKey != null) {
-            html.replace(Regex("(book-resources\\?[^\"'>]+)")) { match ->
-                val value = match.value
-                if (value.contains("apiKey=")) value else "$value&apiKey=$apiKey"
-            }
-        } else {
-            html
+    val context = LocalContext.current
+    var loadedContent by remember { mutableStateOf<EpubWebContent?>(null) }
+    val content =
+        remember(context, html, config, fromOffline, offlineAssetPaths) {
+            EpubWebContent(context, html, config, fromOffline, offlineAssetPaths)
         }
+    val currentContent by rememberUpdatedState(content)
+    val currentScrollY by rememberUpdatedState(pendingScrollY)
+    val consumeScroll by rememberUpdatedState(onConsumePendingScroll)
+    val currentScrollId by rememberUpdatedState(pendingScrollId)
+    val consumeScrollId by rememberUpdatedState(onConsumeScrollId)
     val paddingTopPx = paddingPx / 2f
-    val fontFaceCss =
-        fontOption.assetPath?.let {
-            """
-        @font-face {
-            font-family: '${fontOption.cssFamily}';
-            src: url('$it');
-            font-weight: 100 900;
-            font-style: normal;
-        }
-        """
-        } ?: ""
+    val fontFaceCss = fontOption.fontFaceCss().replace("file:///android_asset/fonts/", READER_FONT_URL)
     val (bgColor, textColor) = themeColorsFor(themeMode)
     val themeCss =
         """
@@ -1198,12 +1328,14 @@ internal fun ReaderWebView(
             padding-bottom: ${paddingTopPx}px !important;
         }
         """.trimIndent()
-    val toLoad =
-        if (enriched.contains("<head", ignoreCase = true)) {
-            enriched.replaceFirst(Regex("(?i)<head>"), "<head><style>$cssBlock</style>")
-        } else {
-            "<html><head><style>$cssBlock</style></head><body>$enriched</body></html>"
-        }
+    val styleJs =
+        """
+        (function() {
+            var tag = document.querySelector('head > style#reader-style');
+            if (tag) tag.textContent = ${org.json.JSONObject.quote(cssBlock)};
+        })();
+        """.trimIndent()
+    val currentStyle by rememberUpdatedState(styleJs)
     val scrollHandler = remember { Handler(Looper.getMainLooper()) }
     var scrollRunnable: Runnable? by remember { mutableStateOf(null) }
     val scrollIdJs =
@@ -1308,31 +1440,20 @@ internal fun ReaderWebView(
                     },
                 )
             WebView(context).apply {
-                settings.cacheMode = WebSettings.LOAD_DEFAULT
-                settings.loadsImagesAutomatically = true
-                settings.domStorageEnabled = true
-                settings.javaScriptEnabled = true
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                settings.allowFileAccess = true
-                settings.allowFileAccessFromFileURLs = true
-                settings.allowUniversalAccessFromFileURLs = true
-                webViewClient =
-                    object : WebViewClient() {
-                        override fun onPageFinished(
-                            view: WebView?,
-                            url: String?,
-                        ) {
-                            super.onPageFinished(view, url)
-                            val y = pendingScrollY
-                            if (view != null && y != null) {
-                                view.post {
-                                    view.scrollTo(0, y)
-                                    view.postDelayed({ view.scrollTo(0, y) }, 50)
-                                }
-                                onConsumePendingScroll()
-                            }
-                        }
+                configureEpubWebView({ currentContent }) { view ->
+                    view.evaluateJavascript(currentStyle, null)
+                    currentScrollId?.let { id ->
+                        view.evaluateJavascript(epubScrollToElementJs(id), null)
+                        consumeScrollId()
                     }
+                    currentScrollY?.let { y ->
+                        view.post {
+                            view.scrollTo(0, y)
+                            view.postDelayed({ view.scrollTo(0, y) }, 50)
+                        }
+                        consumeScroll()
+                    }
+                }
                 setOnTouchListener { view, event ->
                     touchViewWidthPx = view.width
                     gestureDetector.onTouchEvent(event)
@@ -1343,8 +1464,7 @@ internal fun ReaderWebView(
                     scrollRunnable =
                         Runnable {
                             evaluateJavascript(scrollIdJs) { result ->
-                                val cleaned = result?.removePrefix("\"")?.removeSuffix("\"")
-                                val id = cleaned?.takeIf { it.isNotBlank() && it != "null" }
+                                val id = result?.let { org.json.JSONTokener(it).nextValue() as? String }
                                 onScrollIdle(id)
                             }
                         }
@@ -1355,61 +1475,13 @@ internal fun ReaderWebView(
         },
         update = { webView ->
             webView.setBackgroundColor(Color.Transparent.toArgb())
-            val styleJs =
-                """
-                (function() {
-                    var css = `$cssBlock`;
-                    var tag = document.getElementById('reader-style');
-                    if (!tag) {
-                        tag = document.createElement('style');
-                        tag.id = 'reader-style';
-                        document.head.appendChild(tag);
-                    }
-                    tag.innerHTML = css;
-                })();
-                """.trimIndent()
-            if (lastLoadedHash != contentHash) {
-                lastLoadedHash = contentHash
-                webView.loadDataWithBaseURL(
-                    serverUrl ?: "https://",
-                    toLoad,
-                    "text/html",
-                    "UTF-8",
-                    null,
-                )
-                pendingScrollId?.let { id ->
-                    val escapedXPath = id.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-                    val targetJs =
-                        """
-                        (function() {
-                            try {
-                                var raw = "$escapedXPath";
-                                var el = null;
-                                if (raw.indexOf('//body') === 0) {
-                                    var root = (document.body.children && document.body.children.length > 0) ? document.body.children[0] : document.body;
-                                    var rel = raw.substring('//body'.length).replace(/^\//, '');
-                                    el = rel === '' ? root : document.evaluate(rel, root, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-                                } else {
-                                    el = document.evaluate(raw, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-                                }
-                                if (el && el.nodeType === 1) {
-                                    var top = el.getBoundingClientRect().top + window.pageYOffset;
-                                    window.scrollTo(0, top);
-                                    return true;
-                                }
-                            } catch (e) {}
-                            return false;
-                        })();
-                        """.trimIndent()
-                    webView.postDelayed({
-                        webView.evaluateJavascript(targetJs, null)
-                        onConsumeScrollId()
-                    }, 150)
-                }
+            if (loadedContent !== content) {
+                loadedContent = content
+                content.load(webView, cssBlock)
             } else {
                 webView.evaluateJavascript(styleJs, null)
             }
-            if (lastLoadedHash == contentHash) {
+            if (content.isDocumentUrl(webView.url) && webView.progress == 100) {
                 pendingScrollY?.let { y ->
                     webView.post {
                         webView.scrollTo(0, y)
@@ -1422,10 +1494,34 @@ internal fun ReaderWebView(
     )
 }
 
+private fun epubScrollToElementJs(id: String): String {
+    val element =
+        if (id.startsWith("idx:")) {
+            val index = id.removePrefix("idx:").toIntOrNull() ?: -1
+            "document.querySelectorAll('body *')[$index]"
+        } else {
+            val clean =
+                id
+                    .removePrefix("id(\"")
+                    .removeSuffix("\")")
+                    .removePrefix("id('")
+                    .removeSuffix("')")
+            "document.getElementById(${org.json.JSONObject.quote(clean)})"
+        }
+    return """
+        (function() {
+            var el = $element;
+            if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset);
+        })();
+        """.trimIndent()
+}
+
 @Composable
 internal fun PdfPageViewer(
     pdfPath: String,
     currentPage: Int,
+    rightToLeft: Boolean,
+    onTap: () -> Unit,
     onPageChanged: (Int, Int) -> Unit,
 ) {
     val file = remember(pdfPath) { File(pdfPath) }
@@ -1433,6 +1529,7 @@ internal fun PdfPageViewer(
     val density = LocalDensity.current
     val targetWidthPx = remember(configuration.screenWidthDp) { with(density) { configuration.screenWidthDp.dp.roundToPx() } }
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val onTapLatest by rememberUpdatedState(onTap)
 
     var pageIndex by remember { mutableStateOf(currentPage.coerceAtLeast(0)) }
     var pageCount by remember { mutableStateOf(0) }
@@ -1500,18 +1597,17 @@ internal fun PdfPageViewer(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .pointerInput(pageIndex, pageCount) {
+                    .pointerInput(Unit) { detectTapGestures(onTap = { onTapLatest() }) }
+                    .pointerInput(pageCount, rightToLeft, swipeThresholdPx) {
                         var totalDrag = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { totalDrag = 0f },
                             onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
                             onDragEnd = {
                                 if (abs(totalDrag) > swipeThresholdPx) {
-                                    if (totalDrag < 0 && pageIndex < pageCount - 1) {
-                                        pageIndex += 1
-                                    } else if (totalDrag > 0 && pageIndex > 0) {
-                                        pageIndex -= 1
-                                    }
+                                    val forward = (totalDrag > 0) == rightToLeft
+                                    val offset = if (forward) 1 else -1
+                                    pageIndex = (pageIndex + offset).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
                                 }
                                 totalDrag = 0f
                             },
