@@ -535,6 +535,13 @@ abstract class InkitaDatabase : RoomDatabase() {
         private val MIGRATION_18_19 =
             object : Migration(18, 19) {
                 override fun migrate(database: SupportSQLiteDatabase) {
+                    // Migration 16 → 17 already creates this column.
+                    database.query("PRAGMA table_info(download_jobs_v2)").use { columns ->
+                        val nameIndex = columns.getColumnIndexOrThrow("name")
+                        while (columns.moveToNext()) {
+                            if (columns.getString(nameIndex) == "retryCount") return
+                        }
+                    }
                     database.execSQL("ALTER TABLE download_jobs_v2 ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0")
                 }
             }
