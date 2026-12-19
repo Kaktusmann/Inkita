@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented here.
 
+## v0.8.0
+
+Merges upstream dom-53/Inkita up to 0.3.3-beta development.
+
+### Added
+- Reader: Pinch to zoom and pan in comics and Webtoon mode, with double-tap to reset.
+- Reader: Webtoon mode, OpenDyslexic font, and page preloading in the image reader.
+- Reader: PDF reader settings and swipe direction.
+- Settings: Download location picker, private HTTPS CA certificate import, and Simplified Chinese and Korean translations.
+- Cache: Large series details can be cached and opened offline.
+
+### Fixed
+- Series: Fixed a crash when the server is unreachable.
+- Downloads and sync: Many fixes to the download queue, local data separation per server and account, and reading progress retries (see upstream list below).
+
+### Changed
+- Reader: EPUB rendering now uses upstream's restricted web view; downloaded books still read offline.
+- Updates: Update checks now use upstream's shared checker and APK install flow, pointed at this fork's releases.
+
 ## v0.7.2
 
 ### Added
@@ -60,6 +79,62 @@ All notable changes to this project will be documented here.
 - Reader: EPUB reading progress now syncs correctly with the Kavita web reader.
 - History: Reading history entries display correctly again.
 - Reader: Fixed a scroll jump when turning chapters.
+
+## Upstream changes included in v0.8.0
+
+### Fixed
+
+- Fix a crash on the series screen when the Kavita server cannot be reached (for example a home server on mobile data). One failed request among the many that load the screen could take the whole app down; it now shows the cached series and an error instead.
+- Fix a database migration that could prevent Inkita from opening after an upgrade from older versions such as v0.2.0-beta.2.
+- Preserve newer local reading progress when an older synchronization finishes.
+- Restart the download queue when resuming or retrying a job. Recover interrupted downloads and keep pause or cancel actions in effect when an in-flight request finishes.
+- Remove files from unfinished downloads when an in-flight job is paused or canceled.
+- Keep cached library data, downloads, and pending reading progress separate for each Kavita server and account.
+- Keep cached collections and collection prefetch settings separate for each Kavita profile.
+- Require an explicitly entered API key when changing the Kavita server address.
+- Retry reading progress uploads after temporary errors. Keep rejected entries locally so other chapters can sync.
+- Preserve downloaded files and database paths if changing the download location fails. Keep pre-existing files in the destination folder.
+- Delete the file when removing a downloaded item, while preserving files still referenced by another item.
+- Use a shared update check at startup and in About settings. Compare numbered prereleases correctly, including beta.9 and beta.10.
+- Restrict EPUB WebView access to book resources and block scripts embedded in books. Previously downloaded books can still be read offline.
+- Restore EPUB links to footnotes and other anchors on the current page.
+- Make Reader settings scrollable and restore font selection ([#69](https://github.com/dom-53/Inkita/issues/69)).
+
+## v0.3.2-beta.1
+
+If you're updating from v0.3.2-beta or older, use your browser to download the APK from [GitHub Releases](https://github.com/dom-53/Inkita/releases). Then open the downloaded file to install it.
+
+### Fixed
+- Updates: Open the Android installer after downloading an update and save the APK in Downloads on Android 10 and newer.
+
+## v0.3.2-beta
+
+### Added
+- Reader: Pinch to zoom and drag to pan in comics and Webtoon mode. Double-tap to reset zoom ([#36](https://github.com/dom-53/Inkita/issues/36)).
+- Settings: Added Simplified Chinese (translated by bjb and Steve42810) and Korean (translated by Daydreamrabbit90 and hastiness9565).
+- Settings: Added a Download Location option for choosing a custom downloads folder through the Android folder picker.
+- Reader: Added OpenDyslexic as a selectable reader font.
+- Reader: Image reader now preloads adjacent pages and reveals the previous/next page while dragging horizontally.
+- Cache: Large series details can now be cached and opened offline after loading them online.
+- Settings: Import a private HTTPS CA certificate for the configured Kavita server ([#50](https://github.com/dom-53/Inkita/issues/50)).
+
+### Changed
+- Reader: Image reader page turns now follow the drag position and complete in the swipe direction.
+
+### Fixed
+- Updates: Show a notification when a newer Inkita version is available at startup.
+- Reader: Open PDF reader settings and change the swipe direction while reading online or offline ([#42](https://github.com/dom-53/Inkita/issues/42)).
+- Library: Keep cached Home sections when Kavita returns an invalid response and offer a retry ([#41](https://github.com/dom-53/Inkita/issues/41)).
+- Reader: Removed the touch highlight animation from image pages while tapping or swiping.
+- Reader: Removed the conflicting image reader transition that could snap back and then swipe again after a drag turn.
+- Reader: Avoided the loading flash when turning to an already preloaded adjacent image page.
+- Cache: Fixed a crash when opening a series with an oversized cached detail ([#34](https://github.com/dom-53/Inkita/issues/34)).
+- Reader: Open PDFs online when Kavita can serve the file through its download endpoint ([#52](https://github.com/dom-53/Inkita/issues/52)).
+- Reader: Read comic pages from the chapter archive if Kavita's page endpoint fails. Show a retry action if the page remains unavailable ([#26](https://github.com/dom-53/Inkita/issues/26)).
+- Reader: Open the last valid comic page when resuming a completed chapter.
+- Library: Fix a crash when Kavita returns library settings without the legacy `folderWatching` field.
+- Settings: Verify the Kavita connection before saving and display readable errors in dark mode ([#47](https://github.com/dom-53/Inkita/issues/47)).
+
 
 ## v0.3.1-beta
 

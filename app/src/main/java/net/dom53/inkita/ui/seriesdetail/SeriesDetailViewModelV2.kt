@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import net.dom53.inkita.core.cache.CacheManager
 import net.dom53.inkita.core.logging.LoggingManager
 import net.dom53.inkita.core.network.KavitaApiFactory
@@ -73,7 +74,7 @@ class SeriesDetailViewModelV2(
                 _state.update { it.copy(collectionError = "Offline mode") }
                 return@launch
             }
-            val api = KavitaApiFactory.createAuthenticated(cfg.serverUrl, cfg.apiKey)
+            val api = KavitaApiFactory.createAuthenticated(cfg)
             val result =
                 runCatching {
                     if (add) {
@@ -122,7 +123,7 @@ class SeriesDetailViewModelV2(
                 _state.update { it.copy(collectionError = "Offline mode") }
                 return@launch
             }
-            val api = KavitaApiFactory.createAuthenticated(cfg.serverUrl, cfg.apiKey)
+            val api = KavitaApiFactory.createAuthenticated(cfg)
             val response =
                 runCatching {
                     api.addSeriesToCollection(
@@ -155,7 +156,7 @@ class SeriesDetailViewModelV2(
                 _state.update { it.copy(collectionError = "Offline mode") }
                 return@launch
             }
-            val api = KavitaApiFactory.createAuthenticated(cfg.serverUrl, cfg.apiKey)
+            val api = KavitaApiFactory.createAuthenticated(cfg)
             runCatching {
                 api.getCollectionsForSeries(seriesId)
             }.onSuccess { resp ->
@@ -187,7 +188,7 @@ class SeriesDetailViewModelV2(
                 _state.update { it.copy(error = "Not configured") }
                 return@launch
             }
-            val api = KavitaApiFactory.createAuthenticated(config.serverUrl, config.apiKey)
+            val api = KavitaApiFactory.createAuthenticated(config)
             val want = current.wantToRead == true
             val response =
                 if (want) {
@@ -233,7 +234,7 @@ class SeriesDetailViewModelV2(
                 _state.update { it.copy(error = "Not configured") }
                 return@launch
             }
-            val api = KavitaApiFactory.createAuthenticated(config.serverUrl, config.apiKey)
+            val api = KavitaApiFactory.createAuthenticated(config)
             val response =
                 if (markRead) {
                     api.markSeriesRead(MarkSeriesDto(currentSeriesId))
@@ -276,6 +277,7 @@ class SeriesDetailViewModelV2(
             val shouldRefresh = forceRefresh || alwaysRefresh
             val policy = cacheManager.policy()
             val canCache = policy.globalEnabled && policy.libraryEnabled && policy.libraryDetailsEnabled
+            val localProgressSnapshot = readerRepository.getLatestLocalProgress(seriesId)
             if (LoggingManager.isDebugEnabled()) {
                 LoggingManager.d(
                     "SeriesDetailV2",
@@ -296,7 +298,7 @@ class SeriesDetailViewModelV2(
                         "Cache hit series=$seriesId stale=$isStale updatedAt=${cachedUpdatedAt ?: 0L}",
                     )
                 }
-                val localMerged = applyLocalProgress(cachedDetail, isOnline)
+                val localMerged = applyLocalProgress(cachedDetail, isOnline, localProgressSnapshot)
                 val membership =
                     localMerged.collections
                         ?.map { it.id }
@@ -349,76 +351,80 @@ class SeriesDetailViewModelV2(
             }
 
             try {
-                val api = KavitaApiFactory.createAuthenticated(config.serverUrl, config.apiKey)
+                val api = KavitaApiFactory.createAuthenticated(config)
                 val errors = mutableListOf<String>()
 
-                val seriesDeferred = async { api.getSeriesById(seriesId) }
-                val metadataDeferred = async { api.getSeriesMetadata(seriesId) }
-                val wantDeferred = async { api.hasWantToRead(seriesId) }
-                val readingListsDeferred = async { api.getReadingListsForSeries(seriesId) }
-                val collectionsDeferred = async { api.getCollectionsForSeriesOwned(seriesId, ownedOnly = false) }
-                val bookmarksDeferred = async { api.getSeriesBookmarks(seriesId) }
-                val annotationsDeferred = async { api.getAnnotationsForSeries(seriesId) }
-                val timeLeftDeferred = async { api.getSeriesTimeLeft(seriesId) }
-                val hasProgressDeferred = async { api.getHasProgress(seriesId) }
-                val continuePointDeferred = async { api.getContinuePoint(seriesId) }
-                val seriesDetailDeferred = async { api.getSeriesDetail(seriesId) }
-                val relatedDeferred = async { api.getAllRelated(seriesId) }
-                val ratingDeferred = async { api.getOverallSeriesRating(seriesId) }
-                val librariesDeferred = async { api.getLibrariesFilter() }
-
-                val seriesResponse = seriesDeferred.await()
-                val series = seriesResponse.extract("series", errors)
-                val metadata = metadataDeferred.await().extract("metadata", errors)
-                val wantToRead = wantDeferred.await().extract("wantToRead", errors)
-                val readingLists = readingListsDeferred.await().extractList("readingLists", errors)
-                val collections = collectionsDeferred.await().extractList("collections", errors)
-                val bookmarks = bookmarksDeferred.await().extractList("bookmarks", errors)
-                val annotations = annotationsDeferred.await().extractList("annotations", errors)
-                val timeLeft = timeLeftDeferred.await().extract("timeLeft", errors)
-                val hasProgress = hasProgressDeferred.await().extract("hasProgress", errors)
-                val continuePoint = continuePointDeferred.await().extract("continuePoint", errors)
-                val readerProgress =
-                    if (continuePoint != null) {
-                        api.getReaderProgress(continuePoint.id).extract("readerProgress", errors)
-                    } else {
-                        null
-                    }
-                val seriesDetail = seriesDetailDeferred.await().extract("seriesDetail", errors)
-                val related = relatedDeferred.await().extract("related", errors)
-                val rating = ratingDeferred.await().extract("rating", errors)
-
-                val libraries = librariesDeferred.await().extractList("libraries", errors)
-                val libraryType =
-                    series?.libraryId?.let { id ->
-                        libraries?.firstOrNull { it.id == id }?.type
-                    }
-                val seriesDetailPlus =
-                    if (libraryType != null) {
-                        api.getSeriesDetailPlus(seriesId, libraryType).extract("seriesDetailPlus", errors)
-                    } else {
-                        null
-                    }
-
+                // A failing request must not cancel its parent and reach the uncaught handler (the app crashed when the
+                // server was unreachable); with a supervisor scope the failure surfaces at await() and is caught below.
                 val detail =
-                    InkitaDetailV2(
-                        series = series,
-                        metadata = metadata,
-                        wantToRead = wantToRead,
-                        readingLists = readingLists,
-                        collections = collections,
-                        bookmarks = bookmarks,
-                        annotations = annotations,
-                        timeLeft = timeLeft,
-                        hasProgress = hasProgress,
-                        continuePoint = continuePoint,
-                        seriesDetailPlus = seriesDetailPlus,
-                        related = related,
-                        detail = seriesDetail,
-                        rating = rating,
-                        readerProgress = readerProgress,
-                    )
-                val mergedDetail = applyLocalProgress(detail, isOnline)
+                    supervisorScope {
+                        val seriesDeferred = async { api.getSeriesById(seriesId) }
+                        val metadataDeferred = async { api.getSeriesMetadata(seriesId) }
+                        val wantDeferred = async { api.hasWantToRead(seriesId) }
+                        val readingListsDeferred = async { api.getReadingListsForSeries(seriesId) }
+                        val collectionsDeferred = async { api.getCollectionsForSeriesOwned(seriesId, ownedOnly = false) }
+                        val bookmarksDeferred = async { api.getSeriesBookmarks(seriesId) }
+                        val annotationsDeferred = async { api.getAnnotationsForSeries(seriesId) }
+                        val timeLeftDeferred = async { api.getSeriesTimeLeft(seriesId) }
+                        val hasProgressDeferred = async { api.getHasProgress(seriesId) }
+                        val continuePointDeferred = async { api.getContinuePoint(seriesId) }
+                        val seriesDetailDeferred = async { api.getSeriesDetail(seriesId) }
+                        val relatedDeferred = async { api.getAllRelated(seriesId) }
+                        val ratingDeferred = async { api.getOverallSeriesRating(seriesId) }
+                        val librariesDeferred = async { api.getLibrariesFilter() }
+
+                        val seriesResponse = seriesDeferred.await()
+                        val series = seriesResponse.extract("series", errors)
+                        val metadata = metadataDeferred.await().extract("metadata", errors)
+                        val wantToRead = wantDeferred.await().extract("wantToRead", errors)
+                        val readingLists = readingListsDeferred.await().extractList("readingLists", errors)
+                        val collections = collectionsDeferred.await().extractList("collections", errors)
+                        val bookmarks = bookmarksDeferred.await().extractList("bookmarks", errors)
+                        val annotations = annotationsDeferred.await().extractList("annotations", errors)
+                        val timeLeft = timeLeftDeferred.await().extract("timeLeft", errors)
+                        val hasProgress = hasProgressDeferred.await().extract("hasProgress", errors)
+                        val continuePoint = continuePointDeferred.await().extract("continuePoint", errors)
+                        val readerProgress =
+                            if (continuePoint != null) {
+                                api.getReaderProgress(continuePoint.id).extract("readerProgress", errors)
+                            } else {
+                                null
+                            }
+                        val seriesDetail = seriesDetailDeferred.await().extract("seriesDetail", errors)
+                        val related = relatedDeferred.await().extract("related", errors)
+                        val rating = ratingDeferred.await().extract("rating", errors)
+
+                        val libraries = librariesDeferred.await().extractList("libraries", errors)
+                        val libraryType =
+                            series?.libraryId?.let { id ->
+                                libraries?.firstOrNull { it.id == id }?.type
+                            }
+                        val seriesDetailPlus =
+                            if (libraryType != null) {
+                                api.getSeriesDetailPlus(seriesId, libraryType).extract("seriesDetailPlus", errors)
+                            } else {
+                                null
+                            }
+
+                        InkitaDetailV2(
+                            series = series,
+                            metadata = metadata,
+                            wantToRead = wantToRead,
+                            readingLists = readingLists,
+                            collections = collections,
+                            bookmarks = bookmarks,
+                            annotations = annotations,
+                            timeLeft = timeLeft,
+                            hasProgress = hasProgress,
+                            continuePoint = continuePoint,
+                            seriesDetailPlus = seriesDetailPlus,
+                            related = related,
+                            detail = seriesDetail,
+                            rating = rating,
+                            readerProgress = readerProgress,
+                        )
+                    }
+                val mergedDetail = applyLocalProgress(detail, isOnline, localProgressSnapshot)
                 val membership =
                     mergedDetail.collections
                         ?.map { it.id }
@@ -457,9 +463,11 @@ class SeriesDetailViewModelV2(
     private suspend fun applyLocalProgress(
         detail: InkitaDetailV2,
         isOnline: Boolean,
+        localProgressSnapshot: net.dom53.inkita.domain.model.ReaderProgress? = null,
     ): InkitaDetailV2 {
         val local =
-            readerRepository.getLatestLocalProgress(seriesId)
+            localProgressSnapshot
+                ?: readerRepository.getLatestLocalProgress(seriesId)
                 ?: run {
                     val chapterIds =
                         buildSet {
